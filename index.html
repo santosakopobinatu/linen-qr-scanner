@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Scanner QR Linen</title>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    *{box-sizing:border-box} body{margin:0;background:#f3f6fb;color:#172033;font-family:Arial,sans-serif}
+    main{max-width:560px;margin:0 auto;padding:20px}
+    h1{font-size:22px;margin:8px 0} p{line-height:1.5;color:#526078}
+    .panel{background:#fff;border-radius:16px;padding:16px;box-shadow:0 4px 18px #10204012}
+    #reader{width:100%;overflow:hidden;border-radius:12px}
+    button{border:0;border-radius:10px;padding:13px 16px;font-size:16px;font-weight:700;background:#174ea6;color:white}
+    button.secondary{background:#e8eef8;color:#174ea6}
+    button:disabled{opacity:.5}
+    .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+    #status{padding:12px;border-radius:10px;background:#eef3fb;margin:14px 0;line-height:1.45}
+    .ok{background:#e8f6ed!important;color:#176b36}.err{background:#fff0ef!important;color:#a3261d}
+    .small{font-size:13px}
+  </style>
+</head>
+<body>
+<main>
+  <h1>Scanner QR Unit</h1>
+  <p>Arahkan kamera ke QR Code unit. Hasil scan akan dikirim kembali ke aplikasi Monitoring Pengembalian Linen.</p>
+  <section class="panel">
+    <div id="reader"></div>
+    <div id="status">Menyiapkan kamera…</div>
+    <div class="actions">
+      <button id="startBtn" type="button">Mulai kamera</button>
+      <button id="stopBtn" class="secondary" type="button" disabled>Tutup kamera</button>
+    </div>
+    <p class="small">Jika diminta, pilih <b>Izinkan</b> pada permintaan akses kamera browser. Gunakan alamat HTTPS.</p>
+  </section>
+</main>
+<script>
+(() => {
+  const statusEl = document.getElementById('status');
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  let scanner = null, running = false, sent = false;
+
+  // Parent origin dikirim oleh aplikasi Apps Script saat membuka halaman ini.
+  const params = new URLSearchParams(location.search);
+  const parentOrigin = params.get('returnOrigin');
+  const allowedParent = parentOrigin && /^https:\/\/(script\.google\.com|script\.googleusercontent\.com)$/.test(parentOrigin);
+
+  function setStatus(message, type) {
+    statusEl.textContent = message;
+    statusEl.className = type || '';
+  }
+
+  async function stopScanner() {
+    if (scanner && running) {
+      try { await scanner.stop(); } catch (e) {}
+    }
+    running = false;
+    stopBtn.disabled = true;
+  }
+
+  function sendResult(decodedText) {
+    if (sent) return;
+    sent = true;
+    const value = String(decodedText || '').trim();
+    if (!value) {
+      sent = false;
+      setStatus('QR tidak berisi data yang dapat dibaca. Coba lagi.', 'err');
+      return;
+    }
+    if (!allowedParent) {
+      setStatus('Alamat aplikasi asal tidak valid. Tutup halaman ini dan buka scanner dari aplikasi linen.', 'err');
+      sent = false;
+      return;
+    }
+    setStatus('QR berhasil dibaca. Mengirim hasil ke aplikasi…', 'ok');
+    stopScanner().finally(() => {
+      if (window.opener && !window.opener.closed) {
+        window.opener.postMessage({type:'LINEN_QR_RESULT', payload:value}, parentOrigin);
+        setStatus('Hasil scan sudah dikirim. Anda dapat kembali ke tab aplikasi linen.', 'ok');
+      } else {
+        setStatus('Tab aplikasi utama tidak ditemukan. Jangan tutup tab ini; buka aplikasi linen dan scan ulang.', 'err');
+        sent = false;
+      }
+    });
+  }
+
+  async function startScanner() {
+    if (running) return;
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatus('Browser tidak menyediakan akses kamera. Pastikan halaman dibuka melalui HTTPS dan gunakan Chrome atau browser yang mendukung kamera.', 'err');
+      return;
+    }
+    if (typeof Html5Qrcode === 'undefined') {
+      setStatus('Library scanner gagal dimuat. Periksa koneksi internet lalu muat ulang halaman.', 'err');
+      return;
+    }
+    try {
+      setStatus('Meminta akses kamera…');
+      scanner = scanner || new Html5Qrcode('reader');
+      const cameras = await Html5Qrcode.getCameras();
+      if (!cameras || !cameras.length) throw new Error('Kamera tidak ditemukan pada perangkat.');
+
+      const backCamera = cameras.find(c => /back|rear|environment|belakang/i.test(c.label || ''));
+      const cameraChoice = backCamera ? backCamera.id : cameras[cameras.length - 1].id;
+
+      await scanner.start(
+        cameraChoice,
+        {fps:10, qrbox:(w,h)=>({width:Math.floor(Math.min(w,h)*0.78),height:Math.floor(Math.min(w,h)*0.78)}), aspectRatio:1.0},
+        sendResult,
+        () => {}
+      );
+      running = true;
+      sent = false;
+      stopBtn.disabled = false;
+      setStatus('Kamera aktif. Arahkan QR Code ke dalam kotak pemindaian.');
+    } catch (err) {
+      running = false;
+      stopBtn.disabled = true;
+      const msg = String(err && (err.message || err) || 'Kesalahan tidak diketahui');
+      if (/permission|denied|notallowed/i.test(msg)) {
+        setStatus('Akses kamera ditolak oleh browser. Izinkan kamera untuk situs GitHub Pages ini melalui pengaturan izin situs, lalu muat ulang.', 'err');
+      } else if (/not found|requested device/i.test(msg)) {
+        setStatus('Kamera tidak ditemukan atau kamera yang dipilih tidak tersedia. Tutup aplikasi lain yang memakai kamera lalu coba lagi.', 'err');
+      } else {
+        setStatus('Scanner gagal dijalankan: ' + msg, 'err');
+      }
+    }
+  }
+
+  startBtn.addEventListener('click', startScanner);
+  stopBtn.addEventListener('click', () => stopScanner().then(() => setStatus('Kamera ditutup. Tekan Mulai kamera untuk mencoba lagi.')));
+  window.addEventListener('beforeunload', () => { if (scanner && running) scanner.stop().catch(()=>{}); });
+
+  if (!allowedParent) {
+    setStatus('Buka scanner dari tombol Scan QR di aplikasi Monitoring Pengembalian Linen.', 'err');
+  } else {
+    startScanner();
+  }
+})();
+</script>
+</body>
+</html>
